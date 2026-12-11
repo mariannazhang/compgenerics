@@ -730,7 +730,7 @@ glmm_condition_testfeaturetype_phys %>%
 
 ### By test feature type match
 
-Another way to look at the data is to code responses by whether the test feature type matched the training condition. If they match (e.g., diet condition responding to a diet test question), we can code that as a match, or if they mismatch (e.g., diet condition responding to a personality test question), we can code that as a mismatch. We can leave the heterogeneous condition as its own category, since it's a semi-match to everything. 
+Another way to look at the data is to code responses by whether the test feature htype matched the training condition. If they match (e.g., diet condition responding to a diet test question), we can code that as a match, or if they mismatch (e.g., diet condition responding to a personality test question), we can code that as a mismatch. We can leave the heterogeneous condition as its own category, since it's a semi-match to everything. 
 
 If the chosen clusters capture some systematicity in how people generalize, matches should result in higher prevalence estimates than mismatches. Indeed, that's what we find. 
 
@@ -782,6 +782,55 @@ data_tidy %>%
 
 ggsave(path = "figs",
        filename = "prevalence_by_testfeaturetype_condition_match.png",
+       height = 5,
+       width = 7.5)
+```
+```{r plot-induction-condition-testfeaturetype-match}
+# summary plot of prevalence by condition and test feature type
+data_tidy %>% 
+  
+  # make plot
+  ggplot(aes(y = prevalence,
+             x = condition,
+             group = test_feature_type,
+             color = condition_test_match)) + 
+  
+  # condition colors
+  scale_color_manual(values = match_colors) +
+  
+  # add data points
+  geom_jitter(alpha = 0.007,
+              position = position_jitterdodge(jitter.width = .3,
+                                              dodge.width = .6)) +
+  
+  
+  # add confidence intervals + means
+  stat_summary(fun.data = mean_cl_boot,
+               geom = "linerange",
+               position = position_dodge(width = .6),
+               size = 1) +
+  stat_summary(fun = mean,
+               geom = "point",
+               position = position_dodge(width = .6),
+               size = 2) +
+  
+  # customize axes
+  theme(legend.title = element_text(size = 14),
+        legend.text = element_text(size = 12),
+        plot.caption = element_text(size = 8)) +
+  scale_y_continuous(name = "prevalence",
+                     limits = c(0, 1),
+                     breaks = c(0, .25, .5, .75, 1), # labelled points on slider
+                     labels = percent) +
+  
+  # customize legend name
+  labs(color = "condition and \ntest feature type") +
+  
+  # add title
+  ggtitle("Prevalence by condition and test feature type")
+
+ggsave(path = "figs",
+       filename = "prevalence_by_condition_testfeaturetype_match.png",
        height = 5,
        width = 7.5)
 ```
@@ -877,8 +926,10 @@ data_tidy %>%
             avg_prevalence = mean(prevalence)) %>% 
   
   ggplot(aes(x = avg_cos_sim, y = avg_prevalence)) +
+             # group = test_feature)) +
   
   geom_point() + 
+  # geom_line() +
   geom_smooth(method = "lm") +
   scale_y_continuous(name = "prevalence",
                      limits = c(0, 1),
@@ -1314,40 +1365,40 @@ n_sim <- # per sample size
   300
 
 # total sample sizes
-sample_sizes_to_test <- 
+sample_sizes_per_condition <- 
   c(
-    50*4,
-    75*4,
-    100*4,
-    125*4) 
+    50,
+    75,
+    100,
+    125) 
 
 # set criteria for power
 alpha <- 0.05
 
 # function to run a simulation
-run_simulation <- function(sample_size_total){
+run_simulation <- function(sample_size_per_condition){
   
   # identify _ participants in each condition to resample
   participants_to_resample <- bind_rows(
     data %>% 
       filter(condition == "physical") %>% 
       select(participant) %>% 
-      slice_sample(n = sample_size_total/4,
+      slice_sample(n = sample_size_per_condition,
                    replace = TRUE),
     data %>% 
       filter(condition == "diet") %>% 
       select(participant) %>% 
-      slice_sample(n = sample_size_total/4,
+      slice_sample(n = sample_size_per_condition,
                    replace = TRUE),
     data %>% 
       filter(condition == "personality") %>% 
       select(participant) %>% 
-      slice_sample(n = sample_size_total/4,
+      slice_sample(n = sample_size_per_condition,
                    replace = TRUE),
     data %>% 
       filter(condition == "heterogeneous") %>% 
       select(participant) %>% 
-      slice_sample(n = sample_size_total/4,
+      slice_sample(n = sample_size_per_condition,
                    replace = TRUE),
   ) 
   
@@ -1454,15 +1505,15 @@ run_simulation <- function(sample_size_total){
 sim_grid <- 
   crossing(
     alpha = alpha,
-    sample_size_total = sample_sizes_to_test, 
-    simulation = rep(1:n_sim, length(sample_sizes_to_test)) # __ simulations per each possible sample size
+    sample_size_per_condition = sample_sizes_per_condition, 
+    simulation = rep(1:n_sim, length(sample_sizes_per_condition)) # __ simulations per each possible sample size
   ) 
 
 # run simulations for each row
 sim_results <- sim_grid %>% 
   rowwise() %>%
   mutate(
-    vals = list(run_simulation(sample_size_total)),
+    vals = list(run_simulation(sample_size_per_condition)),
     
     glmm_cosine_similarity_avg_p = vals$glmm_cosine_similarity_avg_p, 
     glmm_condition_test_match_p = vals$glmm_condition_test_match_p,
@@ -1472,7 +1523,7 @@ sim_results <- sim_grid %>%
 
 # calculate power
 power <- sim_results %>%
-  group_by(sample_size_total) %>%
+  group_by(sample_size_per_condition) %>%
   summarize(
     glmm_cosine_similarity_avg = mean(glmm_cosine_similarity_avg_p < alpha),
     glmm_condition_test_match_p = mean(glmm_condition_test_match_p < alpha),

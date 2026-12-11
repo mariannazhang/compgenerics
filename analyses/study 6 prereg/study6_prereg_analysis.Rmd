@@ -1,0 +1,600 @@
+---
+title: "Compgenerics study 6 (preregistered) analysis"
+author: "Marianna Zhang"
+date: 2026-04-21
+output: 
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+  word_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+# load libraries
+library(here)       # navigating directories
+
+library(janitor)    # cleaning data
+library(scales)     # percent conversion
+library(gt)         # table formatting
+
+library(tidyverse)  # data wrangling & visualization
+library(grid)       # custom plotting
+library(ggridges)   # density ridge plots
+
+library(glmmTMB)    # beta mixed effects models
+library(car)        # anova type II-III
+library(emmeans)    # pairwise comparisons
+
+
+knitr::opts_chunk$set(
+  # don't show code or messages in knitted doc
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  
+  # set figure path for saving plots
+  fig.path = here("analysis", "study 6 prereg", "study6_prereg_")
+  )
+
+# prevent scientific notation for numerals
+options(scipen = 999)
+
+# format p-values for reporting
+format_p <- function(p) { 
+  if (p < .001) {
+    return("< .001")
+  } else {
+    return(paste0("= ", round(p, digits = 3)))
+  }
+}
+```
+
+```{r vis-theme, include = FALSE}
+# set visualization theme
+theme_set(
+  ggthemes::theme_few() +
+    theme(text = element_text(size = 16), # large text size for presentation figures
+          axis.ticks.x = element_blank()) # remove x-axis ticks
+)
+```
+
+
+# Summary
+
+This study was a [preregistered](https://osf.io/htzra/overview) replication of a [prior CogSci study](https://escholarship.org/uc/item/2rs3j5vq), with book covers removed and statements in randomized order. 
+
+We replicated our prior findings where hearing generic statements about a novel social group increased the inferred inductive potential of the group (relative to baseline), while hearing specific statements decreased inductive potential. 
+
+
+# Methods
+
+```{r data-import}
+# import Qualtrics data
+data_raw_headers <- 
+  read_csv(here("data", "study6_prereg.csv"), 
+           n_max = 2) 
+  
+data_raw <- 
+  read_csv(here("data", "study6_prereg.csv"),
+           col_names = data_raw_headers %>% names(),
+           skip = 3) 
+
+# import demographic data from Prolific
+data_dem_raw <-
+  read_csv(here("data", "study6_prereg_dem.csv"))
+```
+
+
+```{r import-model-means}
+# # import model simulated means
+# df_prag_feature <- read_csv(here("model/scratch/study 6 prereg", "df_prag_feature.csv"))
+# df_lit_feature <- read_csv(here("model/scratch/study 6 prereg", "df_lit_feature.csv"))
+# df_base_feature <- read_csv(here("model/scratch/study 6 prereg", "df_base_feature.csv"))
+# 
+# # get model means per condition, feature
+# df_prag_feature_means <- df_prag_feature %>% 
+#   mutate(condition = factor(condition,
+#                             levels = c("generic", "specific", "baseline"))) %>% 
+#   group_by(condition, feature) %>% 
+#   summarize(prag_prevalence_mean = mean(prevalence, na.rm = TRUE))
+# 
+# df_lit_feature_means <- df_lit_feature %>% 
+#   mutate(condition = factor(condition,
+#                            levels = c("generic", "specific", "baseline"))) %>% 
+#   group_by(condition, feature) %>% 
+#   summarize(lit_prevalence_mean = mean(prevalence, na.rm = TRUE))
+# 
+# df_base_feature_means <- df_base_feature %>% 
+#   mutate(condition = factor(condition,
+#                            levels = c("generic", "specific", "baseline"))) %>% 
+#   group_by(condition, feature) %>% 
+#   summarize(base_prevalence_mean = mean(prevalence, na.rm = TRUE))
+```
+
+```{r data-cleaning}
+data_dem <- data_dem_raw %>% 
+  # clean column names
+  clean_names() 
+
+data_all <- data_raw %>% 
+  
+  # join with demographic data
+  left_join(data_dem, 
+            by = "hashed_id") %>% 
+  
+  # clean column names
+  rename_with(~str_remove(., '_1'),
+              .cols = cave_1:attn_check_1) %>% 
+  rename(test_features_order = inductiontask_DO) %>% 
+  
+  # join self-describe demographic columns
+  mutate(gender = coalesce(gender_4_TEXT, gender),
+         race = coalesce(race_15_TEXT, race)) %>% 
+  
+  # filter to only approved participants
+  filter(status == "APPROVED") %>% 
+  
+  # add participant ID column
+  mutate(participant = row_number(),
+         .before = everything()) %>% 
+  
+  # remove extraneous columns
+  select(-c(StartDate:pledge,
+            gender_4_TEXT, race_15_TEXT,
+            sound_check_DO, check_task_DO, FL_12_DO, # unnecessary display orders
+            issues:about,
+            submission_id:archived_at,
+            completion_code
+  )) %>% 
+  
+  # reorder columns
+  relocate(condition:test_features_order,
+           .before = cave) %>% 
+  
+  # fix column types, levels
+  mutate(condition = factor(condition,
+                            levels = c("generic", "baseline", "specific")),
+         age = age %>% as.numeric(),
+         education = education %>% factor(
+           levels = c(
+             "Less than high school", 
+             "High school/GED", 
+             "Some college", 
+             "Bachelor's (B.A., B.S.)", 
+             "Master's (M.A., M.S.)", 
+             "Doctoral (Ph.D., J.D., M.D.)", 
+             "Prefer not to specify"))) %>% 
+  
+  # convert prevalence to [0-1]
+  mutate(across(cave:yellow, \(x) as.numeric(x)/100)) %>% 
+  # apply lemon squeezer to convert to (0, 1) for beta regression later
+  mutate(across(cave:yellow, \(x) (x * (n() - 1) + 0.5) / n()))
+  
+  # # join in model condition/feature means
+  # left_join(df_prag_feature_means, by = c("condition", "feature")) %>%
+  # left_join(df_lit_feature_means, by = c("condition", "feature")) %>%
+  # left_join(df_base_feature_means, by = c("condition", "feature")) %>% 
+  # 
+  # relocate(contains("prevalence"),
+  #          .after = "feature")
+
+# # unpack order into lists
+# mutate(across(ends_with("order")),
+#        str_split_1(., '\\|'))
+
+# 
+# # get data means per condition, feature
+# s6_data_per_condition_feature <- s6_data_tidy %>% 
+#   group_by(condition, feature) %>% 
+#   summarize(prevalence_mean = mean(prevalence, na.rm = TRUE)) %>% 
+#   
+#   # join in model means
+#   left_join(df_prag_feature_means, by = c("condition", "feature")) %>%
+#   left_join(df_lit_feature_means, by = c("condition", "feature")) %>%
+#   left_join(df_base_feature_means, by = c("condition", "feature"))
+```
+
+
+## Participants
+
+```{r sample}
+# record total collected, failures on each check question
+sample <- data_all %>% 
+  summarize(n_collect = n(),
+            # sound_check = sum(sound_check != "bird" | is.na(sound_check)),
+            attn_check = sum(attn_check != 100 | is.na(attn_check)),
+            AI = sum(AI != "No" | is.na(AI)),
+            check_task = sum(check_task != "Answering questions about a fictional group of people", na.rm = TRUE))
+
+# exclude participants
+data <- data_all %>%
+  filter(
+    # sound_check == "bird",
+    attn_check == 100,
+    AI == "No",
+    check_task == "Answering questions about a fictional group of people") %>% 
+  select(-c(sound_check, attn_check, AI, check_task))
+
+# record number of participants in actual sample after exclusions, exclusion rate
+sample <- sample %>% 
+  mutate(n = nrow(data),
+         n_excl = n_collect - n,
+         excl_rate = n_excl/n_collect)
+```
+
+Data was collected from `r sample$n_collect` adults via Prolific on Monday 4/21/26 - Tuesday 4/22/2026. Participants required to be in the United States, fluent in English, and having not participated in prior studies under this protocol. Participants were paid $2.00 for an estimated 8 minute task. 
+
+After exclusion criteria, `r sample$n` participants were retained:
+
+```{r sample-condition}
+# Record number of participants in actual sample per condition
+sample_condition <- data %>% 
+  group_by(condition) %>% 
+  summarize(n = length(unique(participant)))
+
+sample_condition %>% 
+  ungroup() %>% 
+  gt()
+```
+
+### Exclusion criteria
+
+```{r}
+sample %>% 
+  gt()
+```
+
+Of the recruited participants, `r sample$n_excl` (`r label_percent(0.1) (sample$excl_rate)`) were excluded for meeting at least 1 of the following exclusion criteria:
+
+* failing the attention check (i.e., did not select 100% on slider when asked to during induction task) (n = `r sample$attn_check` participants)
+
+* admitting to use of AI after being explicitly informed use was prohibited (n = `r sample$AI` participants)
+
+* failing the task check (n = `r sample$check_task` participants)
+
+Participants who failed the sound check were included, since a few participants mentioned technical difficulties with the Qualtrics automatically progressing past that video. 
+
+### Demographics  {.tabset}
+
+We used the Prolific representative sample feature to recruit a sample representative on sex, age, and ethnicity (simplified US Census categories). 
+
+#### Age 
+
+```{r dem-age}
+## Age
+dem_age <- data %>%
+  summarize(mean = mean(age),
+            sd = sd(age),
+            n = n())
+
+data %>% 
+  ggplot(aes(x = age)) +
+  geom_density() +
+  scale_x_continuous(limits = c(18, 100))
+
+dem_age %>%
+  gt() %>% 
+  tab_header("age") %>% 
+  fmt_number(
+    columns = mean:sd,
+    decimals = 2,
+    use_seps = FALSE
+  )
+```
+* The sample skewed young in age. 
+
+#### Gender
+
+```{r dem-gender}
+## Gender
+dem_gender <- data %>%
+  count(gender, sort = TRUE) %>% 
+  mutate(prop = n/sample$n)
+
+dem_gender %>% 
+  mutate(prop = label_percent(0.1) (prop)) %>% 
+  gt() 
+```
+
+* The sample reflected the diversity of the gender identities in the US.
+
+[(`r label_percent() (dem_gender %>% filter(gender == "Male") %>% pull(prop))` male, `r label_percent() (dem_gender %>% filter(gender == "Female") %>% pull(prop))` female, `r label_percent() (dem_gender %>% filter(gender == "Non-binary") %>% pull(prop))` non-binary, `r label_percent() (dem_gender %>% filter(gender == "Prefer not to specify") %>% pull(prop))` prefer not to specify)]: # 
+
+#### Race
+
+```{r dem-race}
+## Race
+dem_race <- data %>%
+  count(race, sort = TRUE) %>% 
+  mutate(prop = n/sample$n)
+
+dem_race_lumped <- data %>%
+  mutate(race_lumped = fct_lump_prop(race, 0.025)) %>%
+  count(race_lumped, sort = TRUE) %>% 
+  mutate(prop = n/sample$n)
+
+dem_race %>% 
+  mutate(prop = label_percent(0.1) (prop)) %>% 
+  gt() 
+```
+
+* The sample was also racially diverse, with White Americans slightly overrepresented and Hispanic Americans undererepresented. 
+
+[`r label_percent() (dem_race %>% filter(race == "White, Caucasian, or European American") %>% pull(prop))` White, Caucasian or European American; `r label_percent() (dem_race %>% filter(race == "Black or African American") %>% pull(prop))` Black or African American, `r label_percent() (dem_race %>% filter(race == "Hispanic or Latino/a") %>% pull(prop))` Hispanic or Latino/a, `r label_percent() (dem_race %>% filter(race == "East Asian") %>% pull(prop))` East Asian, `r label_percent() (dem_race %>% filter(race == "South or Southeast Asian") %>% pull(prop))` South or Southeast Asian.]: #
+
+#### Education
+
+```{r dem-education}
+## Education
+dem_education <- data %>%
+  count(education) %>% 
+  mutate(prop = n/sample$n)
+
+dem_education %>% 
+  mutate(prop = label_percent(0.1) (prop)) %>% 
+  gt() 
+```
+
+* A slight majority of the sample had completed at least a college education.
+
+
+# Results
+
+## Preregistered analyses
+
+```{r data-tidy, opts.label="analysis"}
+data_tidy <- data %>% 
+  # tidy data
+  pivot_longer(cols = cave:yellow,
+               names_to = "test_feature",
+               values_to = "prevalence") %>% 
+  # extract the order of test features (disregarding attention check)
+  mutate(test_feature_order = map2_int(test_feature, test_features_order,
+                                       function(feat, order){
+                                         order_split <- str_split_1(order, '\\|') %>% # split test_features_order by |
+                                           discard(\(x) x == "attn_check") # discard attention check
+                                         match(feat, order_split)[1] # get first matching index
+                                       })) %>% 
+  select(-test_features_order)
+
+data_tidy %>% 
+  write_csv(here("data", "processed", "study6_prereg_tidy.csv"))
+```
+
+
+```{r plot, opts.label="plot"}
+# plot data
+data_tidy %>% 
+  ggplot(aes(x = condition, y = prevalence, color = condition)) +
+  
+  geom_point(position = position_jitter(width = 0.1, height = 0), 
+             alpha = 0.01) +
+  stat_summary(fun.data = mean_cl_boot, 
+               geom = "linerange", 
+               width = 0.2) +
+  stat_summary(fun = mean,
+               geom = "point",
+               size = 3) +
+  scale_y_continuous(name = "prevalence",
+                     limits = c(0, 1),
+                     breaks = c(0, .25, .5, .75, 1), # labelled points on slider
+                     labels = percent) +
+  # delete color legend
+  guides(color = "none")
+
+ggsave("prevalence_by_condition.png",
+       path = "figs")
+```
+Large circles with bars indicate means with 95% confidence intervals. Small dots indicate individual trial-level responses. 
+
+```{r glm, opts.label="analysis"}
+# beta mixed-effects model
+glm_condition <-
+  glmmTMB(prevalence ~ condition + (1|participant) + (1|test_feature), 
+          data = data_tidy, 
+          family = beta_family(link = "logit")) 
+
+# main effect of condition?
+glm_condition %>% 
+  Anova()
+
+# pairwise comparisons, not corrected since preregistered
+pairs <-
+  glm_condition %>% 
+  emmeans("condition") %>% 
+  pairs(adjust = "none") %>% 
+  summary()
+
+pairs
+```
+As predicted, participants gave different prevalence estimates in the different conditions (Chisq(`r glm_condition %>% Anova() %>% pull("Df")`) = `r glm_condition %>% Anova() %>% pull("Chisq") %>% round(2)`, *p* `r glm_condition %>% Anova() %>% pull("Pr(>Chisq)") %>% format_p()`).
+
+Specifically, participants in the generic condition inferred higher prevalence of test features than participants in the baseline condition (*z* = `r pairs %>% filter(contrast == "generic - baseline") %>% pull(z.ratio) %>% round(2)`, *p* `r pairs %>% filter(contrast == "generic - baseline") %>% pull(p.value) %>% format_p()`), while participants in the specific condition inferred lower prevalence of test features than participants in the baseline condition (*z* = `r pairs %>% filter(contrast == "baseline - specific") %>% pull(z.ratio) %>% round(2)`, *p* `r pairs %>% filter(contrast == "baseline - specific") %>% pull(p.value) %>% format_p()`).
+
+
+## Supplemental analyses
+```{r}
+# plot prevalence by test feature
+data_tidy %>%
+  ggplot(aes(x = prevalence, y = test_feature, fill = condition)) +
+  geom_density_ridges(alpha = 0.5, color = NA, scale = 3) +
+  scale_x_continuous(name = "prevalence",
+                     limits = c(0, 1),
+                     breaks = c(0, .25, .5, .75, 1), # labelled points on slider
+                     labels = percent) +
+  scale_y_discrete(name = "test feature")
+
+ggsave("prevalence_by_test_feature.png",
+       path = "figs",
+       height = 10)
+```
+
+
+# Power analysis for Study 6 children
+
+Analytic power analysis for planning the sample size for Study 6 with children, based on Study 6 preregistered study with adults. 
+
+## Assuming 80% of adult effect sizes, same noise
+
+Assuming the target condition effects (generic vs baseline, and baseline vs specific) in children will be 80% of the effect size (on the logit scale) from adults in the Study 6 preregistered study. 
+
+
+```{r power-analysis-80, opts.label="analysis", echo=TRUE}
+# analytic power curve over a fine grid of sample sizes
+power_targets <- c(.80, .90, .95)
+
+# adult sample size per condition
+n_adult <- data_tidy %>%
+  distinct(participant, condition) %>%
+  count(condition) %>%
+  deframe()
+
+# 1/n1 + 1/n2 for each preregistered contrast in the adult sample
+contr_n <- tibble(contrast    = c("generic - baseline", 
+                                  "baseline - specific"),
+                  inv_n_adult = c(1/n_adult[["generic"]]  + 1/n_adult[["baseline"]],
+                                  1/n_adult[["baseline"]] + 1/n_adult[["specific"]]))
+
+# get power for each n per condition
+power_curve <- pairs %>%
+  as_tibble() %>%
+  select(contrast, z_adult = z.ratio) %>%
+  inner_join(contr_n, by = "contrast") %>%
+  crossing(n_per_cond = seq(10, 300, by = 1)) %>% 
+  mutate(
+    # set contrast order
+    contrast = factor(contrast, levels = contr_n$contrast),
+    # adjust to 80% of effect size
+    z_child  = 0.8 * abs(z_adult) * sqrt(inv_n_adult / (2 / n_per_cond)), 
+    # calculate power, double-sided test with alpha = 0.5
+    power    = pnorm(z_child - qnorm(.975)) + pnorm(-z_child - qnorm(.975)),
+    )
+
+# find smallest n per condition that reaches each target power for each contrast
+n_targets <- power_curve %>%
+  crossing(target = power_targets) %>%
+  filter(power >= target) %>%
+  group_by(contrast, target) %>%
+  slice_min(n_per_cond, n = 1) %>%
+  ungroup()
+```
+
+```{r power-analysis-80-results, opts.label="analysis"}
+# pretty table
+n_targets %>%
+  select(contrast, target, n_per_cond) %>%
+  pivot_wider(names_from = contrast, values_from = n_per_cond) %>%
+  gt() %>%
+  tab_header("Children per condition needed, at 80% of adult effect size") %>%
+  fmt_percent(columns = target, decimals = 0)
+
+# plot power curve
+power_curve %>%
+  ggplot(aes(x = n_per_cond, y = power, color = contrast)) +
+  geom_hline(yintercept = power_targets, linetype = "dashed", color = "grey") +
+  geom_line(linewidth = 1) +
+  geom_point(data = n_targets, size = 2.5) +
+  geom_text(data = n_targets, aes(label = n_per_cond),
+            hjust = -0.4, vjust = 1.4, size = 3, show.legend = FALSE) +
+  scale_x_continuous(name = "children per condition",
+                     breaks = seq(0, 300, by = 50)) +
+  scale_y_continuous(name = "power",
+                     limits = c(0, 1),
+                     breaks = seq(0, 1, by = 0.25) %>% union(power_targets) %>% sort(),
+                     labels = percent) +
+  labs(title = "Analytic power analysis for Study 6 children",
+       subtitle = "for 80% of effect size, same noise as Study 6 prereg adults",
+       color = "contrast") +
+  theme(legend.position = "bottom")
+
+ggsave("study6_children_power_curve.png",
+       path = "figs")
+```
+
+
+
+## Assuming same adult effect sizes, same noise
+
+Assuming the target condition effects (generic vs baseline, and baseline vs specific) in children will be 100% of the effect size (on the logit scale) from adults in the Study 6 preregistered study. 
+
+
+```{r power-analysis-100, opts.label="analysis", echo=TRUE}
+# analytic power curve over a fine grid of sample sizes
+power_targets <- c(.80, .90, .95)
+
+# adult sample size per condition
+n_adult <- data_tidy %>%
+  distinct(participant, condition) %>%
+  count(condition) %>%
+  deframe()
+
+# 1/n1 + 1/n2 for each preregistered contrast in the adult sample
+contr_n <- tibble(contrast    = c("generic - baseline", 
+                                  "baseline - specific"),
+                  inv_n_adult = c(1/n_adult[["generic"]]  + 1/n_adult[["baseline"]],
+                                  1/n_adult[["baseline"]] + 1/n_adult[["specific"]]))
+
+# get power for each n per condition
+power_curve <- pairs %>%
+  as_tibble() %>%
+  select(contrast, z_adult = z.ratio) %>%
+  inner_join(contr_n, by = "contrast") %>%
+  crossing(n_per_cond = seq(10, 300, by = 1)) %>% 
+  mutate(
+    # set contrast order
+    contrast = factor(contrast, levels = contr_n$contrast),
+    # adjust to 100% of effect size
+    z_child  = 1 * abs(z_adult) * sqrt(inv_n_adult / (2 / n_per_cond)), 
+    # calculate power, double-sided test with alpha = 0.5
+    power    = pnorm(z_child - qnorm(.975)) + pnorm(-z_child - qnorm(.975)),
+    )
+
+# find smallest n per condition that reaches each target power for each contrast
+n_targets <- power_curve %>%
+  crossing(target = power_targets) %>%
+  filter(power >= target) %>%
+  group_by(contrast, target) %>%
+  slice_min(n_per_cond, n = 1) %>%
+  ungroup()
+```
+
+```{r power-analysis-100-results, opts.label="analysis"}
+# pretty table
+n_targets %>%
+  select(contrast, target, n_per_cond) %>%
+  pivot_wider(names_from = contrast, values_from = n_per_cond) %>%
+  gt() %>%
+  tab_header("Children per condition needed, at 100% of adult effect size") %>%
+  fmt_percent(columns = target, decimals = 0)
+
+# plot power curve
+power_curve %>%
+  ggplot(aes(x = n_per_cond, y = power, color = contrast)) +
+  geom_hline(yintercept = power_targets, linetype = "dashed", color = "grey") +
+  geom_line(linewidth = 1) +
+  geom_point(data = n_targets, size = 2.5) +
+  geom_text(data = n_targets, aes(label = n_per_cond),
+            hjust = -0.4, vjust = 1.4, size = 3, show.legend = FALSE) +
+  scale_x_continuous(name = "children per condition",
+                     breaks = seq(0, 300, by = 50)) +
+  scale_y_continuous(name = "power",
+                     limits = c(0, 1),
+                     breaks = seq(0, 1, by = 0.25) %>% union(power_targets) %>% sort(),
+                     labels = percent) +
+  labs(title = "Analytic power analysis for Study 6 children",
+       subtitle = "for 100% of effect size, same noise as Study 6 prereg adults",
+       color = "contrast") +
+  theme(legend.position = "bottom")
+```
+
+
+
+
+
+# Footnotes
+
+```{r}
+sessionInfo()
+```

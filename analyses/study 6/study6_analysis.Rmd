@@ -24,6 +24,7 @@ library(car)        # anova type II-III
 library(glmmTMB)    # beta mixed effects models
 library(lmerTest)   # lmer with p-value
 library(emmeans)    # pairwise comparisons
+library(gt)         # pretty tables
 ```
 
 
@@ -171,14 +172,20 @@ df_base_feature <- read_csv(here("model/scratch/study 6", "df_base_feature.csv")
 
 # get model means per condition, feature
 df_prag_feature_means <- df_prag_feature %>% 
+  mutate(condition = factor(condition,
+                            levels = c("generic", "specific", "baseline"))) %>% 
   group_by(condition, feature) %>% 
   summarize(prag_prevalence_mean = mean(prevalence, na.rm = TRUE))
 
-df_lit_feature_means <- df_lit_feature %>%
+df_lit_feature_means <- df_lit_feature %>% 
+  mutate(condition = factor(condition,
+                            levels = c("generic", "specific", "baseline"))) %>% 
   group_by(condition, feature) %>% 
   summarize(lit_prevalence_mean = mean(prevalence, na.rm = TRUE))
 
-df_base_feature_means <- df_base_feature %>%
+df_base_feature_means <- df_base_feature %>% 
+  mutate(condition = factor(condition,
+                            levels = c("generic", "specific", "baseline"))) %>% 
   group_by(condition, feature) %>% 
   summarize(base_prevalence_mean = mean(prevalence, na.rm = TRUE))
 ```
@@ -191,6 +198,10 @@ s6_data_tidy <- study6 %>%
   as.tibble() %>% 
   clean_names() %>% 
   rename(participant = id) %>% 
+  
+  # fix column types, levels
+  mutate(condition = factor(condition,
+                            levels = c("generic", "baseline", "specific"))) %>% 
   
   # tidy
   pivot_longer(cols = live_caves:paint_hands,
@@ -306,7 +317,7 @@ tibble(
 
 
 
-# Power analyses off of Study 6 (Marianna)
+# Power analysis for other studies
 
 Bootstrapped power analyses off of study 6
 
@@ -427,36 +438,6 @@ bootstrap_analysis <- function(sample_size_per_cond, alpha = 0.05, simulation = 
       filter(contrast == "baseline - specific") %>% 
       pull(p.value),
     
-    
-    # # base vs lit AIC, who's lower
-    # base_vs_lit_aic = if_else(
-    #   model_comp %>% filter(model == "base") %>% pull(AIC) >
-    #     model_comp %>% filter(model == "lit") %>% pull(AIC),
-    #   "lit",
-    #   "base"),
-    # 
-    # # base vs lit BIC, who's lower
-    # base_vs_lit_bic = if_else(
-    #   model_comp %>% filter(model == "base") %>% pull(BIC) >
-    #     model_comp %>% filter(model == "lit") %>% pull(BIC),
-    #   "lit",
-    #   "base"),
-    # 
-    # # lit vs prag AIC, who's lower
-    # lit_vs_prag_aic = if_else(
-    #   model_comp %>% filter(model == "lit") %>% pull(AIC) >
-    #     model_comp %>% filter(model == "prag") %>% pull(AIC),
-    #   "prag",
-    #   "lit"),
-    # 
-    # # lit vs prag BIC, who's lower
-    # lit_vs_prag_bic = if_else(
-    #   model_comp %>% filter(model == "lit") %>% pull(BIC) >
-    #     model_comp %>% filter(model == "prag") %>% pull(BIC),
-    #   "prag",
-    #   "lit")
-    
-    
     )
   
   return(results)
@@ -471,11 +452,6 @@ power_results <- power_exp %>%
   summarize(condition = sum(condition < .05) / n(),
             baseline_vs_generic = sum(baseline_vs_generic < .05) / n(),
             baseline_vs_specific = sum(baseline_vs_specific < .05) / n())
-            
-            # base_vs_lit_aic = sum(base_vs_lit_aic == "lit") / n(),
-            # base_vs_lit_bic = sum(base_vs_lit_bic == "lit") / n(),
-            # lit_vs_prag_aic = sum(lit_vs_prag_aic == "prag") / n(),
-            # lit_vs_prag_bic = sum(lit_vs_prag_bic == "prag") / n())
 
 write.csv(power_results, file = "study6_power_results.csv")
 
@@ -526,4 +502,87 @@ power_results <- power_exp %>%
   summarize(prevalence_main_effect = sum(prevalence_main_effect < .05) / n())
 
 write.csv(power_results, file = "study8_power_results.csv")
+```
+
+
+## Study 6 children
+
+Analytic power analysis for planning the sample size for Study 6 with children, assuming the target condition effects (generic vs baseline, and baseline vs specific) are 80% of the effect size (on the logit scale) from adults in the Study 6 study. 
+
+```{r}
+# pairwise condition effects, uncorrected for power analysis
+pairs <-
+  glm_condition %>% 
+  emmeans("condition") %>% 
+  pairs(adjust = "none") %>% 
+  summary()
+```
+
+```{r power-analysis-children-analytic-curve, opts.label="analysis", echo=TRUE}
+# analytic power curve over a fine grid of sample sizes
+power_targets <- c(.80, .90, .95)
+
+# adult sample size per condition
+n_adult <- s6_data_tidy %>%
+  distinct(participant, condition) %>%
+  count(condition) %>%
+  deframe()
+
+# 1/n1 + 1/n2 for each preregistered contrast in the adult sample
+contr_n <- tibble(contrast    = c("generic - baseline", 
+                                  "baseline - specific"),
+                  inv_n_adult = c(1/n_adult[["generic"]]  + 1/n_adult[["baseline"]],
+                                  1/n_adult[["baseline"]] + 1/n_adult[["specific"]]))
+
+# get power for each n per condition
+power_curve <- pairs %>%
+  as_tibble() %>%
+  select(contrast, z_adult = z.ratio) %>%
+  inner_join(contr_n, by = "contrast") %>%
+  crossing(n_per_cond = seq(10, 300, by = 1)) %>% 
+  mutate(
+    # set contrast order
+    contrast = factor(contrast, levels = contr_n$contrast),
+    # adjust to 80% of effect size
+    z_child  = 0.8 * abs(z_adult) * sqrt(inv_n_adult / (2 / n_per_cond)), 
+    # calculate power, double-sided test with alpha = 0.5
+    power    = pnorm(z_child - qnorm(.975)) + pnorm(-z_child - qnorm(.975)),
+    )
+
+# find smallest n per condition that reaches each target power for each contrast
+n_targets <- power_curve %>%
+  crossing(target = power_targets) %>%
+  filter(power >= target) %>%
+  group_by(contrast, target) %>%
+  slice_min(n_per_cond, n = 1) %>%
+  ungroup()
+```
+
+```{r power-analysis-children-results, opts.label="analysis"}
+# pretty table
+n_targets %>%
+  select(contrast, target, n_per_cond) %>%
+  pivot_wider(names_from = contrast, values_from = n_per_cond) %>%
+  gt() %>%
+  tab_header("Children per condition needed, at 80% of adult effect size") %>%
+  fmt_percent(columns = target, decimals = 0)
+
+# plot power curve
+power_curve %>%
+  ggplot(aes(x = n_per_cond, y = power, color = contrast)) +
+  geom_hline(yintercept = power_targets, linetype = "dashed", color = "grey") +
+  geom_line(linewidth = 1) +
+  geom_point(data = n_targets, size = 2.5) +
+  geom_text(data = n_targets, aes(label = n_per_cond),
+            hjust = -0.4, vjust = 1.4, size = 3, show.legend = FALSE) +
+  scale_x_continuous(name = "children per condition",
+                     breaks = seq(0, 300, by = 50)) +
+  scale_y_continuous(name = "power",
+                     limits = c(0, 1),
+                     breaks = union(seq(0, 1, by = 0.25), power_targets) %>% sort(),
+                     labels = percent) +
+  labs(title = "Analytic power analysis for Study 6 children",
+       subtitle = "for 80% of effect size, same noise as Study 6 adults",
+       color = "contrast") +
+  theme(legend.position = "bottom")
 ```
